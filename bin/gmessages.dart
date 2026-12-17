@@ -45,9 +45,17 @@ ArgParser _buildArgParser() => ArgParser()
   )
   ..addOption(
     'backend',
-    allowed: ['auto', 'jxa', 'ax'],
+    allowed: ['auto', 'jxa', 'ax', 'cdp'],
     defaultsTo: 'auto',
-    help: 'Inspection backend (auto tries JXA then falls back to Swift AX).',
+    help:
+        'Inspection backend (auto uses JXA/AX on macOS and CDP on Linux '
+        'or other platforms).',
+  )
+  ..addOption(
+    'cdp-url',
+    help:
+        'Chrome DevTools Protocol HTTP endpoint for the cdp backend '
+        r'(default: $GMESSAGES_CDP_URL or http://127.0.0.1:9222).',
   )
   ..addFlag(
     'unread-only',
@@ -88,7 +96,7 @@ ArgParser _buildArgParser() => ArgParser()
   ..addFlag('json', negatable: false, help: 'Emit structured JSON output.');
 
 String _usageText(ArgParser parser) => '''
-CLI for the Google Messages Chrome PWA on macOS.
+CLI for the Google Messages Chrome PWA (macOS JXA/AX and cross-platform CDP).
 
 Usage:
   gmessages [list] [options]
@@ -108,6 +116,7 @@ ${parser.usage}''';
 
 Future<int> _runCli(ArgResults results, ArgParser parser) async {
   final backend = _parseBackend(results.option('backend')!);
+  final cdpUrl = _parseCdpUrl(results.option('cdp-url'));
   final limit = _parseNonNegativeInt(results.option('limit')!, 'limit');
   final loadMore = _parseNonNegativeInt(
     results.option('load-more')!,
@@ -124,7 +133,7 @@ Future<int> _runCli(ArgResults results, ArgParser parser) async {
 
   final rest = results.rest;
   final command = rest.isEmpty ? 'list' : rest.first;
-  final client = HybridMessagesClient(backend: backend);
+  final client = HybridMessagesClient(backend: backend, cdpUrl: cdpUrl);
 
   return switch (command) {
     'list' => _handleList(
@@ -537,8 +546,23 @@ void _printThreadResult(
 MessagesBackend _parseBackend(String raw) => switch (raw) {
   'jxa' => MessagesBackend.jxa,
   'ax' => MessagesBackend.ax,
+  'cdp' => MessagesBackend.cdp,
   _ => MessagesBackend.auto,
 };
+
+Uri _parseCdpUrl(String? rawOption) {
+  final raw =
+      rawOption ??
+      Platform.environment['GMESSAGES_CDP_URL'] ??
+      defaultCdpUrl.toString();
+  final parsed = Uri.tryParse(raw.trim());
+  if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
+    throw FormatException(
+      '--cdp-url must be a valid HTTP(S) URL (got "$raw").',
+    );
+  }
+  return parsed;
+}
 
 int _parseNonNegativeInt(String raw, String optionName) {
   final value = int.tryParse(raw);

@@ -5,6 +5,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'cdp_client.dart';
+import 'dom_helpers.dart';
 import 'models.dart';
 
 /// Signature for executing external OS processes (`osascript`, `swift`),
@@ -105,19 +107,29 @@ final class MessagesClientException implements Exception {
   String toString() => 'MessagesClientException: $message';
 }
 
-/// Hybrid client that prefers [JxaMessagesClient] and falls back to
-/// [AxMessagesClient] when JXA JavaScript execution is disabled.
+/// Hybrid client that routes across [JxaMessagesClient], [AxMessagesClient],
+/// and [CdpMessagesClient].
+///
+/// With [MessagesBackend.auto], uses JXA (falling back to AX) on macOS and
+/// CDP on Linux and other non-macOS platforms.
 final class HybridMessagesClient implements MessagesClient {
   final MessagesBackend backend;
   final MessagesClient _jxa;
   final MessagesClient _ax;
+  final MessagesClient _cdp;
+  final bool _isMacOS;
 
   HybridMessagesClient({
     this.backend = MessagesBackend.auto,
     MessagesClient? jxaClient,
     MessagesClient? axClient,
+    MessagesClient? cdpClient,
+    Uri? cdpUrl,
+    bool? isMacOS,
   }) : _jxa = jxaClient ?? const JxaMessagesClient(),
-       _ax = axClient ?? const AxMessagesClient();
+       _ax = axClient ?? const AxMessagesClient(),
+       _cdp = cdpClient ?? CdpMessagesClient(cdpUrl: cdpUrl),
+       _isMacOS = isMacOS ?? Platform.isMacOS;
 
   @override
   Future<List<ConversationSummary>> listConversations({
@@ -226,7 +238,10 @@ final class HybridMessagesClient implements MessagesClient {
         return action(_jxa);
       case MessagesBackend.ax:
         return action(_ax);
+      case MessagesBackend.cdp:
+        return action(_cdp);
       case MessagesBackend.auto:
+        if (!_isMacOS) return action(_cdp);
         try {
           return await action(_jxa);
         } on MessagesClientException catch (e) {
@@ -270,7 +285,7 @@ final class JxaMessagesClient implements MessagesClient {
   Future<ThreadReadResult> readActiveThread({int scrollUpPages = 0}) async {
     final raw = await _runJxa(_buildJxaActiveThreadScript(scrollUpPages));
     final map = jsonDecode(raw) as Map<String, Object?>;
-    return _parseThreadReadJson(map, MessagesBackend.jxa);
+    return parseThreadReadJson(map, MessagesBackend.jxa);
   }
 
   @override
@@ -281,15 +296,15 @@ final class JxaMessagesClient implements MessagesClient {
     bool allowMarkRead = false,
   }) async {
     final conversations = await listConversations(loadMorePages: loadMorePages);
-    final target = _requireSingleMatch(conversations, queryOrId);
-    final active = _findActiveConversation(conversations);
+    final target = requireSingleMatch(conversations, queryOrId);
+    final active = findActiveConversation(conversations);
     final blockReason = checkUnreadSafety(
       target: target,
       activeConversation: active,
       allowMarkRead: allowMarkRead,
     );
     if (blockReason != null) {
-      return _buildSnippetOnlyResult(target, blockReason, MessagesBackend.jxa);
+      return buildSnippetOnlyResult(target, blockReason, MessagesBackend.jxa);
     }
 
     if (target.isActive || (active != null && target.id == active.id)) {
@@ -304,7 +319,7 @@ final class JxaMessagesClient implements MessagesClient {
       ),
     );
     final map = jsonDecode(raw) as Map<String, Object?>;
-    return _parseThreadReadJson(
+    return parseThreadReadJson(
       map,
       MessagesBackend.jxa,
       fallbackConversation: target,
@@ -336,8 +351,8 @@ final class JxaMessagesClient implements MessagesClient {
       throw const MessagesClientException('Message text must not be empty.');
     }
     final conversations = await listConversations(loadMorePages: loadMorePages);
-    final target = _requireSingleMatch(conversations, queryOrId);
-    final active = _findActiveConversation(conversations);
+    final target = requireSingleMatch(conversations, queryOrId);
+    final active = findActiveConversation(conversations);
     final blockReason = checkUnreadSafety(
       target: target,
       activeConversation: active,
@@ -417,7 +432,7 @@ final class JxaMessagesClient implements MessagesClient {
     if (queriesOrIds.isEmpty) return const [];
     final conversations = await listConversations(loadMorePages: loadMorePages);
     final targets = [
-      for (final q in queriesOrIds) _requireSingleMatch(conversations, q),
+      for (final q in queriesOrIds) requireSingleMatch(conversations, q),
     ];
     if (dryRun) {
       return [
@@ -455,7 +470,7 @@ final class JxaMessagesClient implements MessagesClient {
     if (queriesOrIds.isEmpty) return const [];
     final conversations = await listConversations(loadMorePages: loadMorePages);
     final targets = [
-      for (final q in queriesOrIds) _requireSingleMatch(conversations, q),
+      for (final q in queriesOrIds) requireSingleMatch(conversations, q),
     ];
     if (dryRun) {
       return [
@@ -495,7 +510,7 @@ final class JxaMessagesClient implements MessagesClient {
     bool dryRun = false,
   }) async {
     final conversations = await listConversations(loadMorePages: loadMorePages);
-    final target = _requireSingleMatch(conversations, queryOrId);
+    final target = requireSingleMatch(conversations, queryOrId);
     if (dryRun || target.isUnread == unread) {
       return target;
     }
@@ -581,7 +596,7 @@ final class AxMessagesClient implements MessagesClient {
   Future<ThreadReadResult> readActiveThread({int scrollUpPages = 0}) async {
     final raw = await _runSwift(_buildSwiftAxScript('active', scrollUpPages));
     final map = jsonDecode(raw) as Map<String, Object?>;
-    return _parseThreadReadJson(map, MessagesBackend.ax);
+    return parseThreadReadJson(map, MessagesBackend.ax);
   }
 
   @override
@@ -592,20 +607,20 @@ final class AxMessagesClient implements MessagesClient {
     bool allowMarkRead = false,
   }) async {
     final conversations = await listConversations(loadMorePages: loadMorePages);
-    final target = _requireSingleMatch(conversations, queryOrId);
-    final active = _findActiveConversation(conversations);
+    final target = requireSingleMatch(conversations, queryOrId);
+    final active = findActiveConversation(conversations);
     final blockReason = checkUnreadSafety(
       target: target,
       activeConversation: active,
       allowMarkRead: allowMarkRead,
     );
     if (blockReason != null) {
-      return _buildSnippetOnlyResult(target, blockReason, MessagesBackend.ax);
+      return buildSnippetOnlyResult(target, blockReason, MessagesBackend.ax);
     }
     if (target.isActive) {
       return readActiveThread(scrollUpPages: scrollUpPages);
     }
-    return _buildSnippetOnlyResult(
+    return buildSnippetOnlyResult(
       target,
       'AX backend operates in strictly zero-click mode for non-active threads; '
       'enable "Allow JavaScript from Apple Events" for background thread '
@@ -700,71 +715,6 @@ final class AxMessagesClient implements MessagesClient {
   }
 }
 
-ConversationSummary _requireSingleMatch(
-  List<ConversationSummary> conversations,
-  String queryOrId,
-) {
-  final matches = findMatchingConversations(conversations, queryOrId);
-  if (matches.isEmpty) {
-    throw MessagesClientException(
-      'No conversation matching "$queryOrId" in ${conversations.length} '
-      'loaded conversations.',
-    );
-  }
-  return matches.first;
-}
-
-ConversationSummary? _findActiveConversation(
-  Iterable<ConversationSummary> conversations,
-) {
-  for (final c in conversations) {
-    if (c.isActive) return c;
-  }
-  return null;
-}
-
-ThreadReadResult _buildSnippetOnlyResult(
-  ConversationSummary target,
-  String reason,
-  MessagesBackend backend,
-) => ThreadReadResult(
-  conversation: target,
-  messages: [
-    if (target.snippet.isNotEmpty)
-      ThreadMessage(
-        id: 'snippet-${target.id}',
-        text: target.snippet,
-        ariaLabel: '${target.name}: ${target.snippet}',
-        timestamp: target.timestamp,
-        isOutgoing: target.snippet.startsWith('You: '),
-        isUnread: target.isUnread,
-      ),
-  ],
-  skippedOpenToPreserveUnread: true,
-  skippedReason: reason,
-  backendUsed: backend,
-);
-
-ThreadReadResult _parseThreadReadJson(
-  Map<String, Object?> map,
-  MessagesBackend backend, {
-  ConversationSummary? fallbackConversation,
-}) {
-  final convJson = map['conversation'] as Map<String, Object?>?;
-  final msgsJson = map['messages'] as List<Object?>? ?? const [];
-  return ThreadReadResult(
-    conversation: convJson != null
-        ? ConversationSummary.fromJson(convJson)
-        : fallbackConversation,
-    messages: [
-      for (final m in msgsJson)
-        ThreadMessage.fromJson(m as Map<String, Object?>),
-    ],
-    restoredActiveHref: map['restoredActiveHref'] as String?,
-    backendUsed: backend,
-  );
-}
-
 String _wrapJxaTabScript(String bundleId, String bodyScript) {
   final bundleJson = jsonEncode(bundleId);
   return '''
@@ -786,95 +736,10 @@ for (const w of chrome.windows()) {
 if (!msgTab) {
   throw new Error("No open Google Messages (messages.google.com/web) tab or PWA window found.");
 }
-const domHelpers = ${_domHelpersJsLiteral()};
+const domHelpers = ${jsonEncode(domHelpersJs)};
 $bodyScript
 ''';
 }
-
-String _domHelpersJsLiteral() => jsonEncode(r'''
-window.__gmessagesHax = {
-  listConversations() {
-    const items = [...document.querySelectorAll("mws-conversation-list-item")];
-    return items.map(item => {
-      const a = item.querySelector("a[data-e2e-conversation]");
-      const href = a ? (a.getAttribute("href") || "") : "";
-      const id = href.split("/").filter(Boolean).pop() || "";
-      const name = (item.querySelector("[data-e2e-conversation-name]")?.textContent || "").trim();
-      const snippet = (item.querySelector("[data-e2e-conversation-snippet]")?.textContent || "").trim();
-      const tsEl = item.querySelector("mws-relative-timestamp div[aria-label], mws-relative-timestamp");
-      const timestamp = (tsEl?.textContent || "").trim();
-      const timestampLabel = tsEl?.getAttribute("aria-label") || "";
-      const isUnread = a?.getAttribute("data-e2e-is-unread") === "true" ||
-          item.querySelector(".unread") !== null;
-      const isPinned = a?.getAttribute("data-e2e-is-pinned") === "true";
-      const isMuted = a?.getAttribute("data-e2e-is-muted") === "true";
-      const isActive = Boolean(
-        a && (a.classList.contains("selected") || a.getAttribute("aria-selected") === "true")
-      );
-      return {id, href, name, snippet, timestamp, timestampLabel, isUnread, isPinned, isMuted, isActive};
-    });
-  },
-  readMessages() {
-    const wrappers = [...document.querySelectorAll("mws-message-wrapper")];
-    return wrappers.map(w => {
-      const id = w.getAttribute("msg-id") ||
-          w.querySelector("[data-e2e-message-id]")?.getAttribute("data-e2e-message-id") || "";
-      const isOutgoing = w.getAttribute("is-outgoing") === "true";
-      const isUnread = w.getAttribute("is-unread") === "true";
-      const isRcs = w.querySelector("[data-e2e-message-rcs]")?.getAttribute("data-e2e-message-rcs") === "true";
-      const focusEl = w.querySelector(".msg-focus-element");
-      const ariaLabel = focusEl?.getAttribute("aria-label") || "";
-      const textEl = w.querySelector("mws-text-message-part, .text-msg");
-      const text = (textEl?.textContent || "").trim() || ariaLabel;
-      const tsEl = w.querySelector("mws-relative-timestamp, .msg-timestamp");
-      const timestamp = (tsEl?.textContent || "").trim();
-      return {id, text, ariaLabel, timestamp, isOutgoing, isUnread, isRcs};
-    }).filter(m => m.text.length > 0 || m.ariaLabel.length > 0);
-  },
-  listSpam() {
-    const rows = [...document.querySelectorAll("[data-e2e-spam-and-blocked-conversation]")];
-    const urlRegex = /(?:https?:\/\/)?(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}(?:\/[^\s"<>)]*)?/g;
-    return rows.map(r => {
-      const name = (r.querySelector("[data-e2e-spam-and-blocked-conversation-name]")?.textContent || "").trim();
-      const snippet = (r.querySelector(".conv-snippet")?.textContent || "").trim();
-      const timestamp = (r.querySelector(".conv-timestamp")?.textContent || "").trim();
-      const actionLabel = (r.querySelector("[data-e2e-unblock-unspam-button]")?.textContent || "").trim();
-      const urls = (snippet.match(urlRegex) || []).filter(u => !/^[0-9.]+$/.test(u));
-      return {name, snippet, timestamp, actionLabel, urls};
-    });
-  },
-  checkDomHealth() {
-    const required = [
-      "mws-conversation-list-item",
-      "a[data-e2e-conversation]",
-      "[data-e2e-conversation-name]",
-      "[data-e2e-conversation-snippet]",
-      "mws-conversation-list-item button.menu-button",
-      "button[data-e2e-branded-header-menu-button]"
-    ];
-    const optionalActiveThread = [
-      "mws-message-wrapper",
-      "div[contenteditable='true'][data-e2e-message-input-box]",
-      "mw-message-send-button button"
-    ];
-    const selectorCounts = {};
-    const missingRequiredSelectors = [];
-    for (const sel of required) {
-      const count = document.querySelectorAll(sel).length;
-      selectorCounts[sel] = count;
-      if (count === 0) missingRequiredSelectors.push(sel);
-    }
-    for (const sel of optionalActiveThread) {
-      selectorCounts[sel] = document.querySelectorAll(sel).length;
-    }
-    return {
-      ok: missingRequiredSelectors.length === 0,
-      selectorCounts,
-      missingRequiredSelectors
-    };
-  }
-};
-''');
 
 String _buildJxaDomHealthScript() => '''
 msgTab.execute({javascript: domHelpers});

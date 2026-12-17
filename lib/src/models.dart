@@ -4,15 +4,22 @@
 
 /// Execution backend used to inspect the Google Messages PWA.
 enum MessagesBackend {
-  /// Tries JXA (`osascript`) first and falls back to macOS Accessibility (`ax`)
-  /// if Chrome's `Allow JavaScript from Apple Events` setting is disabled.
+  /// On macOS, tries JXA (`osascript`) first and falls back to Accessibility
+  /// (`ax`) if Chrome's `Allow JavaScript from Apple Events` setting is off.
+  /// On Linux and other non-macOS platforms, uses Chrome DevTools Protocol
+  /// (`cdp`).
   auto,
 
-  /// Executes read-only DOM queries via JXA (`tab.execute({javascript: ...})`).
+  /// Executes DOM queries via macOS JXA (`tab.execute({javascript: ...})`).
   jxa,
 
-  /// Traverses the Chromium `AXWebArea` tree via Swift `ApplicationServices`.
+  /// Traverses the Chromium `AXWebArea` tree via macOS Swift
+  /// `ApplicationServices`.
   ax,
+
+  /// Connects directly to Chrome / Chromium over Chrome DevTools Protocol
+  /// (`--remote-debugging-port`), working on Linux, macOS, and Windows.
+  cdp,
 }
 
 /// Summary of a conversation row in the Google Messages sidebar.

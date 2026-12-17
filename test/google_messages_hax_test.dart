@@ -132,23 +132,38 @@ void main() {
   });
 
   group('HybridMessagesClient fallback', () {
-    test('falls back from JXA to AX when AppleScript JS is disabled', () async {
-      const jxa = _FakeMessagesClient(
-        error: MessagesClientException(
-          'JXA execution failed: Error: Executing JavaScript through '
-          'AppleScript is turned off.',
-        ),
-      );
-      const ax = _FakeMessagesClient(
-        conversations: [activeReadConv, unreadConv],
-      );
-      final hybrid = HybridMessagesClient(jxaClient: jxa, axClient: ax);
+    test(
+      'falls back from JXA to AX on macOS when AppleScript JS is off',
+      () async {
+        const jxa = _FakeMessagesClient(
+          error: MessagesClientException(
+            'JXA execution failed: Error: Executing JavaScript through '
+            'AppleScript is turned off.',
+          ),
+        );
+        const ax = _FakeMessagesClient(
+          conversations: [activeReadConv, unreadConv],
+        );
+        final hybrid = HybridMessagesClient(
+          jxaClient: jxa,
+          axClient: ax,
+          isMacOS: true,
+        );
+
+        final list = await hybrid.listConversations();
+        expect(list.map((c) => c.id).toList(), [
+          'thread-active',
+          'thread-unread',
+        ]);
+      },
+    );
+
+    test('routes auto backend to CDP on non-macOS platforms', () async {
+      const cdp = _FakeMessagesClient(conversations: [otherReadConv]);
+      final hybrid = HybridMessagesClient(cdpClient: cdp, isMacOS: false);
 
       final list = await hybrid.listConversations();
-      expect(list.map((c) => c.id).toList(), [
-        'thread-active',
-        'thread-unread',
-      ]);
+      expect(list.map((c) => c.id).toList(), ['thread-202']);
     });
   });
 
