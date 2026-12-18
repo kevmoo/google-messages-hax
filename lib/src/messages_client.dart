@@ -49,8 +49,9 @@ abstract interface class MessagesClient {
     int scrollPages = 3,
   });
 
-  /// Sends [text] to the conversation matching [queryOrId] using JXA
-  /// `InputEvent` composition paired with a native `AXPress` on `Send SMS`.
+  /// Sends [text] to the conversation matching [queryOrId] using `InputEvent`
+  /// composition paired with a trusted click on `Send SMS` (macOS `AXPress`
+  /// or CDP `Input.dispatchMouseEvent`).
   ///
   /// Enforces [checkUnreadSafety] before switching threads unless
   /// [allowMarkRead] is `true`. When [dryRun] is `true`, validates the target

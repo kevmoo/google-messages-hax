@@ -116,7 +116,10 @@ ${parser.usage}''';
 
 Future<int> _runCli(ArgResults results, ArgParser parser) async {
   final backend = _parseBackend(results.option('backend')!);
-  final cdpUrl = _parseCdpUrl(results.option('cdp-url'));
+  final usesCdp =
+      backend == MessagesBackend.cdp ||
+      (backend == MessagesBackend.auto && !Platform.isMacOS);
+  final cdpUrl = usesCdp ? _parseCdpUrl(results.option('cdp-url')) : null;
   final limit = _parseNonNegativeInt(results.option('limit')!, 'limit');
   final loadMore = _parseNonNegativeInt(
     results.option('load-more')!,
@@ -551,12 +554,16 @@ MessagesBackend _parseBackend(String raw) => switch (raw) {
 };
 
 Uri _parseCdpUrl(String? rawOption) {
+  final envUrl = Platform.environment['GMESSAGES_CDP_URL']?.trim();
   final raw =
-      rawOption ??
-      Platform.environment['GMESSAGES_CDP_URL'] ??
-      defaultCdpUrl.toString();
-  final parsed = Uri.tryParse(raw.trim());
-  if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
+      rawOption?.trim() ??
+      (envUrl != null && envUrl.isNotEmpty
+          ? envUrl
+          : CdpMessagesClient.defaultCdpUrl.toString());
+  final parsed = Uri.tryParse(raw);
+  if (parsed == null ||
+      (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+      parsed.host.isEmpty) {
     throw FormatException(
       '--cdp-url must be a valid HTTP(S) URL (got "$raw").',
     );
