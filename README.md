@@ -1,6 +1,6 @@
-macOS automation and CLI for the Google Messages Chrome PWA using JXA Apple
-Events (`osascript`) and native `ApplicationServices` Accessibility
-(`AXUIElement`), designed around strict unread-state preservation.
+Automation and CLI for the Google Messages Chrome PWA using macOS JXA Apple
+Events (`osascript`) / Accessibility (`AXUIElement`) or cross-platform Chrome
+DevTools Protocol (`cdp`), designed around strict unread-state preservation.
 
 > [!NOTE]
 >
@@ -23,51 +23,65 @@ Events (`osascript`) and native `ApplicationServices` Accessibility
 4. **Sidebar-native mutations (`archive`, `mark-unread`, `mark-read`)**: Uses
    each sidebar row's options menu (`button.menu-button`) so conversations can
    be archived or toggled between read and unread without opening the thread.
-5. **Hybrid background SMS sending (`send`)**: Populates the compose box via JXA
-   `InputEvent` and presses the `Send SMS` button via native macOS Accessibility
-   (`kAXPressAction`) so Chromium receives a hardware-trusted click
-   (`event.isTrusted === true`) in the background.
+5. **Hybrid background SMS sending (`send`)**: Populates the compose box via
+   `InputEvent` and clicks the `Send SMS` button with a trusted event
+   (`event.isTrusted === true`) using either macOS Accessibility
+   (`kAXPressAction`) or CDP `Input.dispatchMouseEvent`.
 
 ## Requirements & Constraints
 
-- **macOS + Google Chrome only**: This package invokes macOS
-  `/usr/bin/osascript` (JXA targeting `com.google.Chrome`) and `/usr/bin/swift`
-  (`ApplicationServices` / `AXUIElement`). Even when Google Messages is
-  installed as a standalone Chrome PWA (`Messages.app` / `app_mode_loader`), its
-  window and tabs are hosted inside the main `Google Chrome` process via
-  `RemoteCocoa`. Other browsers (Safari, Firefox, Arc) and non-macOS platforms
-  are not supported.
+- **Two platform modes (`--backend auto|jxa|ax|cdp`)**:
+  - **macOS (`jxa` / `ax`)**: Invokes `/usr/bin/osascript` (JXA targeting
+    `com.google.Chrome`) and `/usr/bin/swift` (`ApplicationServices` /
+    `AXUIElement`). Even when Google Messages is installed as a standalone
+    Chrome PWA (`Messages.app` / `app_mode_loader`), its window and tabs are
+    hosted inside the main `Google Chrome` process via `RemoteCocoa`.
+  - **Linux / Cross-platform (`cdp`)**: Connects over Chrome DevTools Protocol
+    (`--cdp-url`, default `$GMESSAGES_CDP_URL` or `http://127.0.0.1:9222`) to a
+    Chrome / Chromium instance launched with `--remote-debugging-port=9222` and
+    a dedicated `--user-data-dir` (Chrome 136+ ignores remote debugging on the
+    default profile). On non-macOS platforms, `--backend auto` selects `cdp`
+    automatically:
+
+    ```sh
+    google-chrome-stable \
+      --user-data-dir="$HOME/.config/google-chrome-messages" \
+      --remote-debugging-port=9222 \
+      --app=https://messages.google.com/web
+    ```
+
 - **Active Google Messages session**: A `https://messages.google.com/web` tab or
   installed Chrome PWA window must already be open and paired with your phone.
-- **Chrome Apple Events JS setting (recommended)**: For full functionality,
+- **macOS-only Chrome Apple Events JS setting**: For the `jxa` backend on macOS,
   enable **View > Developer > Allow JavaScript from Apple Events** in Google
   Chrome.
-- **macOS Privacy permissions**: Your terminal or agent host must be granted:
+- **macOS-only Privacy permissions**: Your terminal or agent host must be
+  granted:
   - **System Settings > Privacy & Security > Automation** (to allow `osascript`
     to control `Google Chrome`).
   - **System Settings > Privacy & Security > Accessibility** (required for the
-    `ax` fallback backend and for `gmessages send` to set
+    `ax` fallback backend and for `gmessages send` on macOS to set
     `AXManualAccessibility` and invoke `AXPress` on `Send SMS`).
-- **Why `send` requires both JXA and Accessibility (`AXPress`)**: Google
-  Messages Web ignores untrusted synthetic DOM `.click()` events
-  (`event.isTrusted === false`) on `<mw-message-send-button>`, while setting the
-  `AXTextArea` value via Accessibility alone does not fire Angular's internal
-  `InputEvent` listener that enables the button. `gmessages send` combines JXA
-  (`InputEvent` composition) with Swift `AXUIElementPerformAction`
-  (`kAXPressAction`).
+- **Why `send` requires trusted clicks**: Google Messages Web ignores untrusted
+  synthetic DOM `.click()` events (`event.isTrusted === false`) on
+  `<mw-message-send-button>`, while setting the `AXTextArea` value via
+  Accessibility alone does not fire Angular's internal `InputEvent` listener
+  that enables the button. On macOS, `gmessages send` combines JXA (`InputEvent`
+  composition) with Swift `AXUIElementPerformAction` (`kAXPressAction`); on CDP,
+  it combines `Runtime.evaluate` with `Input.dispatchMouseEvent`.
 
-### Backend Capability Matrix (`--backend auto|jxa|ax`)
+### Backend Capability Matrix (`--backend auto|jxa|ax|cdp`)
 
-| Operation                                            | `jxa` Backend (Apple Events JS Enabled)                     | `ax` Fallback (Apple Events JS Off)                |
-| :--------------------------------------------------- | :---------------------------------------------------------- | :------------------------------------------------- |
-| `list` / `search` (including `--load-more`)          | Supported (includes conversation IDs & `href`s)             | Supported (positional `ax-<n>` IDs)                |
-| `active` (read currently selected thread)            | Supported (includes `--scroll-pages`)                       | Supported (currently visible messages)             |
-| `read` (already-read non-active thread)              | Supported (switches in background & restores active thread) | Snippet-only (strict zero-click mode)              |
-| `read` (`UNREAD` thread without `--allow-mark-read`) | Snippet-only (preserves unread state)                       | Snippet-only (preserves unread state)              |
-| `spam` (audit `Spam & blocked` modal + URLs)         | Supported                                                   | Not supported                                      |
-| `archive` / `mark-unread` / `mark-read`              | Supported                                                   | Not supported                                      |
-| `send` (background SMS/RCS reply)                    | Supported (uses JXA `InputEvent` + Swift `AXPress`)         | Not supported                                      |
-| `doctor` (zero-click selector health check)          | Supported (audits live DOM selectors)                       | Supported (verifies `AXWebArea` conversation list) |
+| Operation                                            | `cdp` Backend (Linux / macOS / Windows)                     | `jxa` Backend (macOS Apple Events JS)                       | `ax` Fallback (macOS Accessibility)                |
+| :--------------------------------------------------- | :---------------------------------------------------------- | :---------------------------------------------------------- | :------------------------------------------------- |
+| `list` / `search` (including `--load-more`)          | Supported (includes conversation IDs & `href`s)             | Supported (includes conversation IDs & `href`s)             | Supported (positional `ax-<n>` IDs)                |
+| `active` (read currently selected thread)            | Supported (includes `--scroll-pages`)                       | Supported (includes `--scroll-pages`)                       | Supported (currently visible messages)             |
+| `read` (already-read non-active thread)              | Supported (switches in background & restores active thread) | Supported (switches in background & restores active thread) | Snippet-only (strict zero-click mode)              |
+| `read` (`UNREAD` thread without `--allow-mark-read`) | Snippet-only (preserves unread state)                       | Snippet-only (preserves unread state)                       | Snippet-only (preserves unread state)              |
+| `spam` (audit `Spam & blocked` modal + URLs)         | Supported                                                   | Supported                                                   | Not supported                                      |
+| `archive` / `block` / `mark-unread` / `mark-read`    | Supported                                                   | Supported                                                   | Not supported                                      |
+| `send` (background SMS/RCS reply)                    | Supported (uses `InputEvent` + CDP `dispatchMouseEvent`)    | Supported (uses JXA `InputEvent` + Swift `AXPress`)         | Not supported                                      |
+| `doctor` (zero-click selector health check)          | Supported (audits live DOM selectors)                       | Supported (audits live DOM selectors)                       | Supported (verifies `AXWebArea` conversation list) |
 
 ## CLI Usage
 
