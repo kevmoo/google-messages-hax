@@ -390,13 +390,13 @@ final class _FakeCdpServer {
       return _currentPath;
     }
     if (expr.contains('return "ok"')) {
-      final match = RegExp(r'"(/web/conversations/[^"]+)"').firstMatch(expr);
+      final match = RegExp('"(/web/conversations/[^"]+)"').firstMatch(expr);
       if (match != null) _currentPath = match.group(1)!;
       return 'ok';
     }
     if (expr.contains('data-e2e-is-unread') &&
         expr.contains('scrollIntoView')) {
-      final match = RegExp(r'"(/web/conversations/[^"]+)"').firstMatch(expr);
+      final match = RegExp('"(/web/conversations/[^"]+)"').firstMatch(expr);
       if (match != null) _currentPath = match.group(1)!;
       return null;
     }
