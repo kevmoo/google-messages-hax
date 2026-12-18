@@ -685,11 +685,16 @@ document.querySelector("mat-dialog-actions button[aria-label=Done]")?.click()
 
 const _locateSendButtonJs = '''
 (() => {
-  const btn = document.querySelector("mw-message-send-button button");
-  if (!btn) return {status: "NO_SEND_BUTTON"};
-  if (btn.disabled) return {status: "SEND_BUTTON_DISABLED"};
-  btn.scrollIntoView({block: "center"});
-  const r = btn.getBoundingClientRect();
+  const btns = Array.from(document.querySelectorAll("mw-message-send-button button"));
+  if (btns.length === 0) return {status: "NO_SEND_BUTTON"};
+  const visible = btns.find(b => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }) || btns[btns.length - 1];
+  if (visible.disabled) return {status: "SEND_BUTTON_DISABLED"};
+  visible.scrollIntoView({block: "center"});
+  const r = visible.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) return {status: "SEND_BUTTON_HIDDEN"};
   return {status: "READY", x: r.left + r.width / 2, y: r.top + r.height / 2};
 })()
 ''';
