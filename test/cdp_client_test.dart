@@ -235,6 +235,64 @@ void main() {
         expect(updated.isUnread, isTrue);
       },
     );
+
+    test(
+      'detects inactive_elsewhere modal and supports claimSession',
+      () async {
+        server.sessionState = 'inactive_elsewhere';
+        await expectLater(
+          client.listConversations,
+          throwsA(
+            isA<MessagesClientException>().having(
+              (e) => e.message,
+              'message',
+              contains('--claim-session'),
+            ),
+          ),
+        );
+
+        final report = await client.checkDomHealth();
+        expect(report.ok, isFalse);
+        expect(report.sessionIssue, contains('--claim-session'));
+
+        final claimingClient = CdpMessagesClient(
+          cdpUrl: server.httpUri,
+          claimSession: true,
+          stepDelay: Duration.zero,
+        );
+        final list = await claimingClient.listConversations();
+        expect(list, hasLength(3));
+        expect(server.sessionState, 'active');
+      },
+    );
+
+    test('fails fast when phone_unreachable banner is active', () async {
+      server.sessionState = 'phone_unreachable';
+      await expectLater(
+        client.listConversations,
+        throwsA(
+          isA<MessagesClientException>().having(
+            (e) => e.message,
+            'message',
+            contains('Trying to reach your phone'),
+          ),
+        ),
+      );
+    });
+
+    test(
+      'mark-read falls back to opening thread when menu lacks Mark as read',
+      () async {
+        server.omitMarkAsReadMenuItem = true;
+        final updated = await client.setConversationUnread(
+          'Acme Dental',
+          unread: false,
+        );
+        expect(updated.id, 'thread-unread');
+        expect(updated.isUnread, isFalse);
+        expect(server.markedReadViaOpen, isTrue);
+      },
+    );
   });
 }
 
@@ -249,6 +307,9 @@ final class _FakeCdpServer {
   String? failOnExpr;
   int sessionCount = 0;
   bool spamDialogClosed = false;
+  String sessionState = 'active';
+  bool omitMarkAsReadMenuItem = false;
+  bool markedReadViaOpen = false;
   String _currentPath = '/web/conversations/thread-active';
 
   _FakeCdpServer._(this._httpServer, this.conversationsJson) {
@@ -351,11 +412,24 @@ final class _FakeCdpServer {
     if (expr == 'window.__gmessagesHax.listConversations()') {
       return conversationsJson;
     }
+    if (expr == 'window.__gmessagesHax.getSessionState()') {
+      return {'state': sessionState, 'detail': '', 'hasClaimButton': true};
+    }
+    if (expr == 'window.__gmessagesHax.claimSession()') {
+      sessionState = 'active';
+      return 'CLICKED';
+    }
     if (expr == 'window.__gmessagesHax.checkDomHealth()') {
+      final issue = sessionState == 'active'
+          ? null
+          : 'Google Messages is active in another tab or browser '
+                '("Use here" modal is open; pass --claim-session to '
+                'take over).';
       return {
-        'ok': true,
+        'ok': issue == null,
         'selectorCounts': {'mws-conversation-list-item': 3},
         'missingRequiredSelectors': <String>[],
+        'sessionIssue': issue,
       };
     }
     if (expr == 'window.__gmessagesHax.readMessages()') {
@@ -391,8 +465,16 @@ final class _FakeCdpServer {
     }
     if (expr.contains('return "ok"')) {
       final match = RegExp('"(/web/conversations/[^"]+)"').firstMatch(expr);
-      if (match != null) _currentPath = match.group(1)!;
+      if (match != null) {
+        _currentPath = match.group(1)!;
+        if (_currentPath.endsWith('thread-unread')) {
+          markedReadViaOpen = true;
+        }
+      }
       return 'ok';
+    }
+    if (expr.contains('getAttribute("data-e2e-is-unread") || "false"')) {
+      return markedReadViaOpen ? 'false' : 'true';
     }
     if (expr.contains('data-e2e-is-unread') &&
         expr.contains('scrollIntoView')) {
@@ -405,7 +487,12 @@ final class _FakeCdpServer {
       return {'status': 'READY', 'x': 420.5, 'y': 610.0};
     }
     if (expr.contains('return "OPENED"')) return 'OPENED';
-    if (expr.contains('return "CLICKED"')) return 'CLICKED';
+    if (expr.contains('return "CLICKED"')) {
+      if (omitMarkAsReadMenuItem && expr.contains('"Mark as read"')) {
+        return 'NO_MENU_ITEM';
+      }
+      return 'CLICKED';
+    }
     if (expr.contains('return "BLOCKED"')) return 'BLOCKED';
     return null;
   }

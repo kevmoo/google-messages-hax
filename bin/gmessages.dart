@@ -93,6 +93,13 @@ ArgParser _buildArgParser() => ArgParser()
         'Validate target conversation and unread safety for send/archive '
         'without mutating the UI.',
   )
+  ..addFlag(
+    'claim-session',
+    negatable: false,
+    help:
+        'Click "Use here" if Google Messages is active in another browser '
+        'or tab.',
+  )
   ..addFlag('json', negatable: false, help: 'Emit structured JSON output.');
 
 String _usageText(ArgParser parser) => '''
@@ -131,12 +138,17 @@ Future<int> _runCli(ArgResults results, ArgParser parser) async {
   );
   final unreadOnly = results.flag('unread-only');
   final allowMarkRead = results.flag('allow-mark-read');
+  final claimSession = results.flag('claim-session');
   final dryRun = results.flag('dry-run');
   final asJson = results.flag('json');
 
   final rest = results.rest;
   final command = rest.isEmpty ? 'list' : rest.first;
-  final client = HybridMessagesClient(backend: backend, cdpUrl: cdpUrl);
+  final client = HybridMessagesClient(
+    backend: backend,
+    cdpUrl: cdpUrl,
+    claimSession: claimSession,
+  );
 
   return switch (command) {
     'list' => _handleList(
@@ -421,14 +433,16 @@ Future<int> _handleDoctor({
   for (final entry in report.selectorCounts.entries) {
     stdout.writeln('  ${entry.key}: ${entry.value}');
   }
+  if (report.sessionIssue != null) {
+    stderr.writeln('Session issue: ${report.sessionIssue}');
+  }
   if (report.missingRequiredSelectors.isNotEmpty) {
     stderr.writeln(
       'Missing required selectors: '
       '${report.missingRequiredSelectors.join(", ")}',
     );
-    return 1;
   }
-  return 0;
+  return report.ok ? 0 : 1;
 }
 
 Future<int> _handleList({

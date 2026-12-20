@@ -126,10 +126,13 @@ final class HybridMessagesClient implements MessagesClient {
     MessagesClient? axClient,
     MessagesClient? cdpClient,
     Uri? cdpUrl,
+    bool claimSession = false,
     bool? isMacOS,
   }) : _jxa = jxaClient ?? const JxaMessagesClient(),
        _ax = axClient ?? const AxMessagesClient(),
-       _cdp = cdpClient ?? CdpMessagesClient(cdpUrl: cdpUrl),
+       _cdp =
+           cdpClient ??
+           CdpMessagesClient(cdpUrl: cdpUrl, claimSession: claimSession),
        _isMacOS = isMacOS ?? Platform.isMacOS;
 
   @override

@@ -59,6 +59,39 @@ window.__gmessagesHax = {
       return {name, snippet, timestamp, actionLabel, urls};
     });
   },
+  getSessionState() {
+    const dialogs = [...document.querySelectorAll("mat-dialog-container, [role=dialog]")];
+    for (const d of dialogs) {
+      const text = (d.innerText || "").trim();
+      if (text.includes("Use Google Messages for web here") ||
+          text.includes("open in more than one tab or browser")) {
+        const btn = d.querySelector("button[data-e2e-action-button-confirm], button[aria-label='Use here']");
+        return {state: "inactive_elsewhere", detail: text, hasClaimButton: Boolean(btn)};
+      }
+    }
+    const banners = [...document.querySelectorAll("mw-banner, [role=alert], .banner, mws-connection-banner")];
+    for (const b of banners) {
+      const text = (b.innerText || "").trim();
+      if (text.includes("Trying to reach your phone")) {
+        return {state: "phone_unreachable", detail: text, hasClaimButton: false};
+      }
+    }
+    return {state: "active", detail: "", hasClaimButton: false};
+  },
+  claimSession() {
+    const dialogs = [...document.querySelectorAll("mat-dialog-container, [role=dialog]")];
+    for (const d of dialogs) {
+      const text = (d.innerText || "").trim();
+      if (text.includes("Use Google Messages for web here") ||
+          text.includes("open in more than one tab or browser")) {
+        const btn = d.querySelector("button[data-e2e-action-button-confirm], button[aria-label='Use here']");
+        if (!btn) return "NO_CLAIM_BTN";
+        btn.click();
+        return "CLICKED";
+      }
+    }
+    return "NO_DIALOG";
+  },
   checkDomHealth() {
     const required = [
       "mws-conversation-list-item",
@@ -83,10 +116,17 @@ window.__gmessagesHax = {
     for (const sel of optionalActiveThread) {
       selectorCounts[sel] = document.querySelectorAll(sel).length;
     }
+    const session = this.getSessionState();
+    const sessionIssue = session.state === "active"
+      ? null
+      : (session.state === "inactive_elsewhere"
+        ? "Google Messages is active in another tab or browser (\"Use here\" modal is open; pass --claim-session to take over)."
+        : "Google Messages cannot reach your phone (\"Trying to reach your phone\" banner is active).");
     return {
-      ok: missingRequiredSelectors.length === 0,
+      ok: missingRequiredSelectors.length === 0 && sessionIssue === null,
       selectorCounts,
-      missingRequiredSelectors
+      missingRequiredSelectors,
+      sessionIssue
     };
   }
 };

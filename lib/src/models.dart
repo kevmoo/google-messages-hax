@@ -270,12 +270,14 @@ final class DomHealthReport {
   final bool ok;
   final Map<String, int> selectorCounts;
   final List<String> missingRequiredSelectors;
+  final String? sessionIssue;
   final MessagesBackend backendUsed;
 
   const DomHealthReport({
     required this.ok,
     required this.selectorCounts,
     required this.missingRequiredSelectors,
+    this.sessionIssue,
     required this.backendUsed,
   });
 
@@ -292,10 +294,15 @@ final class DomHealthReport {
         entry.key: (entry.value as num?)?.toInt() ?? 0,
     };
     final missing = [for (final item in rawMissing) item as String];
+    final rawIssue = json['sessionIssue'] as String?;
+    final sessionIssue = rawIssue != null && rawIssue.isNotEmpty
+        ? rawIssue
+        : null;
     return DomHealthReport(
-      ok: json['ok'] as bool? ?? missing.isEmpty,
+      ok: (json['ok'] as bool? ?? missing.isEmpty) && sessionIssue == null,
       selectorCounts: counts,
       missingRequiredSelectors: missing,
+      sessionIssue: sessionIssue,
       backendUsed: backendUsed,
     );
   }
@@ -304,6 +311,7 @@ final class DomHealthReport {
     'ok': ok,
     'selectorCounts': selectorCounts,
     'missingRequiredSelectors': missingRequiredSelectors,
+    if (sessionIssue != null) 'sessionIssue': sessionIssue,
     'backendUsed': backendUsed.name,
   };
 }
