@@ -122,10 +122,12 @@ Audit conversations in the "Spam & blocked" modal (including extracted URLs):
 dart run bin/gmessages.dart spam
 ```
 
-Validate live DOM selector health (zero clicks) before running automation:
+Validate live DOM selector and session health (zero clicks; pass
+`--claim-session` to click _"Use here"_ if Messages is open in another browser):
 
 ```sh
 dart run bin/gmessages.dart doctor
+dart run bin/gmessages.dart doctor --claim-session
 ```
 
 Send a message (e.g., `"STOP"`) using hybrid JXA `InputEvent` composition +

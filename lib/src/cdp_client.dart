@@ -17,11 +17,13 @@ final class CdpMessagesClient implements MessagesClient {
   static final defaultCdpUrl = Uri.parse('http://127.0.0.1:9222');
 
   final Uri cdpUrl;
+  final bool claimSession;
   final Duration _stepDelay;
   final Duration _rpcTimeout;
 
   CdpMessagesClient({
     Uri? cdpUrl,
+    this.claimSession = false,
     Duration stepDelay = const Duration(milliseconds: 350),
     Duration rpcTimeout = const Duration(seconds: 30),
   }) : cdpUrl = cdpUrl ?? defaultCdpUrl,
@@ -409,7 +411,13 @@ final class CdpMessagesClient implements MessagesClient {
     }
     final label = unread ? 'Mark as unread' : 'Mark as read';
     final status = await _toggleUnreadMenu(session, target.href, label);
-    if (status != 'CLICKED') {
+    if (status == 'NO_MENU_ITEM' && !unread) {
+      await _markReadByOpening(
+        session,
+        target: target,
+        active: findActiveConversation(conversations),
+      );
+    } else if (status != 'CLICKED') {
       throw MessagesClientException(
         'Failed to mark "${target.name}" as '
         '${unread ? "unread" : "read"} ($status).',
@@ -437,16 +445,59 @@ final class CdpMessagesClient implements MessagesClient {
     final opened = await session.evaluateString(_openRowMenuJs(href));
     if (opened != 'OPENED') return opened;
     await _sleep(1);
-    return session.evaluateString(_clickMenuItemExactJs(label));
+    final status = await session.evaluateString(_clickMenuItemExactJs(label));
+    if (status == 'NO_MENU_ITEM') {
+      await session.evaluate(_closeMenuJs);
+    }
+    return status;
+  }
+
+  Future<void> _markReadByOpening(
+    _CdpSession session, {
+    required ConversationSummary target,
+    required ConversationSummary? active,
+  }) async {
+    final restoreHref =
+        (active != null && !active.isUnread && active.href != target.href)
+        ? active.href
+        : null;
+    var switched = false;
+    try {
+      final status = await session.evaluateString(
+        _clickConversationJs(target.href, allowMarkRead: true),
+      );
+      if (status != 'ok') {
+        throw MessagesClientException(
+          'Failed to open "${target.name}" to mark as read ($status).',
+        );
+      }
+      switched = true;
+      await _waitUntilRead(session, target.href);
+    } finally {
+      if (switched) {
+        await _tryRestoreActiveThread(session, restoreHref);
+      }
+    }
+  }
+
+  Future<void> _waitUntilRead(_CdpSession session, String href) async {
+    for (var i = 0; i < 12; i++) {
+      await _sleep(1);
+      final stillUnread = await session.evaluateString(_isRowUnreadJs(href));
+      if (stillUnread != 'true') return;
+    }
   }
 
   @override
   Future<DomHealthReport> checkDomHealth() => _withSession((session) async {
+    if (claimSession) {
+      await _claimSessionIfInactive(session);
+    }
     final map = await session.evaluateMap(
       'window.__gmessagesHax.checkDomHealth()',
     );
     return DomHealthReport.fromJson(map, backendUsed: MessagesBackend.cdp);
-  });
+  }, requireActiveSession: false);
 
   Future<List<ConversationSummary>> _listConversationsInSession(
     _CdpSession session,
@@ -548,15 +599,75 @@ final class CdpMessagesClient implements MessagesClient {
     await Future<void>.delayed(_stepDelay * units);
   }
 
-  Future<T> _withSession<T>(Future<T> Function(_CdpSession session) fn) async {
+  Future<T> _withSession<T>(
+    Future<T> Function(_CdpSession session) fn, {
+    bool requireActiveSession = true,
+  }) async {
     final wsUrl = await _discoverMessagesTabWsUrl();
     final session = await _CdpSession.connect(wsUrl, rpcTimeout: _rpcTimeout);
     try {
       await session.evaluate(domHelpersJs);
+      if (requireActiveSession) {
+        await _ensureSessionActive(session);
+      }
       return await fn(session);
     } finally {
       await session.close();
     }
+  }
+
+  Future<void> _ensureSessionActive(_CdpSession session) async {
+    final state = await _readSessionState(session);
+    if (state == 'active') return;
+    if (state == 'inactive_elsewhere') {
+      if (!claimSession) {
+        throw const MessagesClientException(
+          'Google Messages is active in another tab or browser ("Use here" '
+          'modal is blocking this window). Pass --claim-session or click '
+          '"Use here" to take over.',
+        );
+      }
+      await _claimSessionIfInactive(session);
+      return;
+    }
+    if (state == 'phone_unreachable') {
+      throw const MessagesClientException(
+        'Google Messages cannot reach your phone ("Trying to reach your '
+        'phone" banner is active). Wake your phone and check its connection.',
+      );
+    }
+  }
+
+  Future<void> _claimSessionIfInactive(_CdpSession session) async {
+    final state = await _readSessionState(session);
+    if (state != 'inactive_elsewhere') return;
+    final clicked = await session.evaluateString(
+      'window.__gmessagesHax.claimSession()',
+    );
+    if (clicked != 'CLICKED') {
+      throw MessagesClientException(
+        'Failed to claim Google Messages session ($clicked).',
+      );
+    }
+    for (var i = 0; i < 25; i++) {
+      await _sleep(1);
+      final nextState = await _readSessionState(session);
+      if (nextState != 'active') continue;
+      final loaded = await session.evaluateInt(
+        'document.querySelectorAll("mws-conversation-list-item").length',
+      );
+      if (loaded > 0) return;
+    }
+    throw const MessagesClientException(
+      'Clicked "Use here" but Google Messages did not become active in time.',
+    );
+  }
+
+  Future<String> _readSessionState(_CdpSession session) async {
+    final map = await session.evaluateMap(
+      'window.__gmessagesHax.getSessionState()',
+    );
+    return map['state'] as String? ?? 'active';
   }
 
   Future<String> _discoverMessagesTabWsUrl() async {
@@ -885,6 +996,18 @@ String _openRowMenuJs(String href) =>
   if (!btn) return "NO_MENU_BTN";
   btn.click();
   return "OPENED";
+})()
+''';
+
+const _closeMenuJs = '''
+document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))
+''';
+
+String _isRowUnreadJs(String href) =>
+    '''
+(() => {
+  const a = document.querySelector('a[href="' + ${jsonEncode(href)} + '"]');
+  return a ? (a.getAttribute("data-e2e-is-unread") || "false") : "false";
 })()
 ''';
 
