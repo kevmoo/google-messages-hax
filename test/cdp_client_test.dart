@@ -419,6 +419,10 @@ final class _FakeCdpServer {
       sessionState = 'active';
       return 'CLICKED';
     }
+    if (expr ==
+        'document.querySelectorAll("mws-conversation-list-item").length') {
+      return 3;
+    }
     if (expr == 'window.__gmessagesHax.checkDomHealth()') {
       final issue = sessionState == 'active'
           ? null

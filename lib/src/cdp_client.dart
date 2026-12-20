@@ -649,10 +649,14 @@ final class CdpMessagesClient implements MessagesClient {
         'Failed to claim Google Messages session ($clicked).',
       );
     }
-    for (var i = 0; i < 12; i++) {
+    for (var i = 0; i < 25; i++) {
       await _sleep(1);
       final nextState = await _readSessionState(session);
-      if (nextState == 'active') return;
+      if (nextState != 'active') continue;
+      final loaded = await session.evaluateInt(
+        'document.querySelectorAll("mws-conversation-list-item").length',
+      );
+      if (loaded > 0) return;
     }
     throw const MessagesClientException(
       'Clicked "Use here" but Google Messages did not become active in time.',
